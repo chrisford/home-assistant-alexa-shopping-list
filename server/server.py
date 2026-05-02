@@ -119,6 +119,9 @@ async def _cmd_reset():
 
 
 async def _cmd_is_authenticated():
+    if not os.path.exists(os.path.join(_config_path(), 'cookies.json')):
+        return False, None
+
     recent = _get_config_value('auth_checked_time', 0)
     time_diff = _time_now() - recent
 
