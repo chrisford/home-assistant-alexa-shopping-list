@@ -185,6 +185,7 @@ class AlexaShoppingListSync:
 
 
     async def _do_sync(self, logger=None, force=False):
+        loop = asyncio.get_running_loop()
 
         ha_list = await loop.run_in_executor(None, self._read_ha_shopping_list)
         original_ha_list_hash = await loop.run_in_executor(None, self._ha_shopping_list_hash)
@@ -193,21 +194,13 @@ class AlexaShoppingListSync:
         alexa_list = await self._get_list(force)
         await self._debug_log_entry(logger, "Alexa list: "+json.dumps(alexa_list))
 
-        to_add = []
         to_remove = []
 
         for item in ha_list:
             if item['complete'] == True:
                 if item['name'] in alexa_list:
                     to_remove.append(item['name'])
-                
-            if item['name'] not in alexa_list:
-                to_add.append(item['name'])
-        
-        await self._debug_log_entry(logger, "To add to alexa: "+json.dumps(to_add))
-        for item in to_add:
-            await self._add_item(item)
-        
+
         await self._debug_log_entry(logger, "To remove from alexa: "+json.dumps(to_remove))
         for item in to_remove:
             await self._remove_item(item)
@@ -244,6 +237,7 @@ class AlexaShoppingListSync:
             return False
         self._is_syncing = True
 
+        result = False
         try:
             result = await self._do_sync(logger, force)
         except Exception as e:
