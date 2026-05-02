@@ -80,7 +80,13 @@ class WebSocketClient:
             print("Config is valid")
         
         print("\nChecking authentication")
-        if await self._server_authenticated() == False:
+        try:
+            authenticated = await self._server_authenticated()
+        except Exception as e:
+            print(f"Authentication check failed (server error): {e}")
+            print("Run 'authenticate' from the console to set up authentication.")
+            return
+        if authenticated == False:
             print("Server is not authenticated with Amazon, beginning login...")
             await self._setup_server_authentication()
 
