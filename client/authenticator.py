@@ -14,36 +14,28 @@ import stat
 import subprocess
 import shutil
 
-WAIT_TIMEOUT=30
-CHROMIUM_REPO_BASE_URL = "https://www.googleapis.com/download/storage/v1/b/chromium-browser-snapshots/o/"
+WAIT_TIMEOUT = 30
+CHROME_FOR_TESTING_API = "https://googlechromelabs.github.io/chrome-for-testing/last-known-good-versions-with-downloads.json"
 
 OS_SETTINGS = {
     "windows": {
-        "repo_name": "Win_x64",
-        "chrome_zip": "chrome-win.zip",
-        "driver_zip": "chromedriver_win32.zip",
+        "platform": "win64",
         "chrome_binary_path": "chrome.exe",
         "chromedriver_binary_path": "chromedriver.exe",
     },
     "linux": {
-        "repo_name": "Linux_x64",
-        "chrome_zip": "chrome-linux.zip",
-        "driver_zip": "chromedriver_linux64.zip",
+        "platform": "linux64",
         "chrome_binary_path": "chrome",
         "chromedriver_binary_path": "chromedriver",
     },
     "mac": {
-        "repo_name": "Mac",
-        "chrome_zip": "chrome-mac.zip",
-        "driver_zip": "chromedriver_mac64.zip",
-        "chrome_binary_path": "Chromium.app/Contents/MacOS/Chromium",
+        "platform": "mac-x64",
+        "chrome_binary_path": "Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing",
         "chromedriver_binary_path": "chromedriver",
     },
     "mac-arm": {
-        "repo_name": "Mac_Arm",
-        "chrome_zip": "chrome-mac.zip",
-        "driver_zip": "chromedriver_mac64.zip",
-        "chrome_binary_path": "Chromium.app/Contents/MacOS/Chromium",
+        "platform": "mac-arm64",
+        "chrome_binary_path": "Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing",
         "chromedriver_binary_path": "chromedriver",
     }
 }
@@ -74,9 +66,8 @@ class Authenticator:
 
         service = webdriver.ChromeService(executable_path=self._get_chromium_sub_path("chromedriver_binary_path"))
         self.driver = webdriver.Chrome(service=service, options=chrome_options)
-        
-        self._selenium_get("https://www."+self.amazon_url, (By.TAG_NAME, 'body'))
 
+        self._selenium_get("https://www." + self.amazon_url, (By.TAG_NAME, 'body'))
 
 
     def _clear_driver(self):
@@ -94,10 +85,10 @@ class Authenticator:
         )
 
 
-    def _selenium_get(self, url: str, wait_for_element: tuple=None, wait_for_page_load: bool=False):
+    def _selenium_get(self, url: str, wait_for_element: tuple = None, wait_for_page_load: bool = False):
         self.driver.get(url)
 
-        if wait_for_element != None:
+        if wait_for_element is not None:
             self._selenium_wait_element(wait_for_element)
 
         if wait_for_page_load:
@@ -106,7 +97,6 @@ class Authenticator:
 
     def _get_session_data(self):
         return self.driver.get_cookies()
-
 
     # ============================================================
     # Config data
@@ -125,13 +115,13 @@ class Authenticator:
                 return "mac"
         elif os_name == "Linux":
             return "linux"
-        
+
         raise Exception("Unable to detect OS and architecture")
-    
+
 
     def _get_os_config_value(self, key):
         return OS_SETTINGS[self._get_os()][key]
-    
+
 
     def _ensure_chromium_path(self):
         script_dir = os.path.dirname(os.path.abspath(__file__))
@@ -139,7 +129,7 @@ class Authenticator:
         if not os.path.exists(chromium_folder):
             os.makedirs(chromium_folder)
         return chromium_folder
-    
+
 
     def _get_chromium_sub_path(self, os_setting):
         if os_setting == "chrome_binary_path":
@@ -149,97 +139,115 @@ class Authenticator:
         return os.path.join(self._ensure_chromium_path(), bridge, self._get_os_config_value(os_setting))
 
     # ============================================================
-    # Chromium
+    # Chromium (Chrome for Testing)
 
 
-    def _get_latest_chromium_version(self):
-        response = requests.get(CHROMIUM_REPO_BASE_URL+self._get_os_config_value("repo_name")+"%2FLAST_CHANGE?alt=media")
-        if response.status_code == 200:
-            return response.text
-        raise Exception("Failed to fetch latest Chromium version.")
+    def _get_cft_urls(self):
+        print("Fetching latest Chrome for Testing version...", flush=True)
+        response = requests.get(CHROME_FOR_TESTING_API, timeout=15)
+        if response.status_code != 200:
+            raise Exception("Failed to fetch Chrome for Testing version info")
+        data = response.json()
+        downloads = data['channels']['Stable']['downloads']
+        cft_platform = self._get_os_config_value("platform")
+        chrome_url = next(d['url'] for d in downloads['chrome'] if d['platform'] == cft_platform)
+        driver_url = next(d['url'] for d in downloads['chromedriver'] if d['platform'] == cft_platform)
+        print(f"Stable version: {data['channels']['Stable']['version']}", flush=True)
+        return chrome_url, driver_url
 
 
     def _extract_chromium(self, file_name, extract_as):
         temp_dir = tempfile.mkdtemp()
         base_path = os.path.dirname(file_name)
-        
+
         if self._get_os().startswith("mac"):
             subprocess.run(["unzip", "-q", file_name, "-d", temp_dir], check=True)
         else:
             with zipfile.ZipFile(file_name, 'r') as zip_ref:
                 zip_ref.extractall(temp_dir)
-        
+
         extracted_dir = next(os.path.join(temp_dir, d) for d in os.listdir(temp_dir) if os.path.isdir(os.path.join(temp_dir, d)))
-        shutil.move(extracted_dir, os.path.join(base_path, extract_as))
+        dest = os.path.join(base_path, extract_as)
+        if os.path.exists(dest):
+            shutil.rmtree(dest)
+        shutil.move(extracted_dir, dest)
         os.rmdir(temp_dir)
         os.remove(file_name)
-    
-    
+
+
     def _download_chromium(self):
-        repo_name = self._get_os_config_value("repo_name")
-        version = self._get_latest_chromium_version()
         chrome_path = self._ensure_chromium_path()
+        chrome_url, driver_url = self._get_cft_urls()
 
-        chrome_url = CHROMIUM_REPO_BASE_URL+repo_name+"%2F"+version+"%2F"+self._get_os_config_value("chrome_zip")+"?alt=media"
-        driver_url = CHROMIUM_REPO_BASE_URL+repo_name+"%2F"+version+"%2F"+self._get_os_config_value("driver_zip")+"?alt=media"
-
-        print(f"Downloading Chromium...")
+        print("Downloading Chrome for Testing...", flush=True)
         response = requests.get(chrome_url, stream=True)
+        total = int(response.headers.get('content-length', 0))
+        downloaded = 0
         file_name = os.path.join(chrome_path, "chromium.zip")
         with open(file_name, "wb") as f:
-            for chunk in response.iter_content(chunk_size=8192):
+            for chunk in response.iter_content(chunk_size=65536):
                 f.write(chunk)
+                downloaded += len(chunk)
+                mb = downloaded // 1024 // 1024
+                if total:
+                    print(f"\r  {downloaded * 100 // total}% ({mb}MB / {total // 1024 // 1024}MB)", end="", flush=True)
+                else:
+                    print(f"\r  {mb}MB downloaded", end="", flush=True)
+        print()
 
-        print("Extracting files...")
+        print("Extracting Chrome...", flush=True)
         self._extract_chromium(file_name, "chromium")
 
         if platform.system() == "Darwin":
             subprocess.run(["xattr", "-r", "-d", "com.apple.quarantine", chrome_path], check=False)
             subprocess.run(["chmod", "+x", self._get_chromium_sub_path("chrome_binary_path")], check=True)
 
-        print(f"Downloading Chrome Driver...")
+        print("Downloading ChromeDriver...", flush=True)
         response = requests.get(driver_url, stream=True)
+        total = int(response.headers.get('content-length', 0))
+        downloaded = 0
         file_name = os.path.join(chrome_path, "chrome-driver.zip")
         with open(file_name, "wb") as f:
-            for chunk in response.iter_content(chunk_size=8192):
+            for chunk in response.iter_content(chunk_size=65536):
                 f.write(chunk)
+                downloaded += len(chunk)
+                mb = downloaded // 1024 // 1024
+                if total:
+                    print(f"\r  {downloaded * 100 // total}% ({mb}MB / {total // 1024 // 1024}MB)", end="", flush=True)
+                else:
+                    print(f"\r  {mb}MB downloaded", end="", flush=True)
+        print()
 
-        print("Extracting files...")
+        print("Extracting ChromeDriver...", flush=True)
         self._extract_chromium(file_name, "chromedriver")
 
         driver_path = self._get_chromium_sub_path("chromedriver_binary_path")
         st = os.stat(driver_path)
         os.chmod(driver_path, st.st_mode | stat.S_IEXEC)
-    
+
 
     def _reset_chromium(self):
         chromium_dir = self._ensure_chromium_path()
         if os.path.exists(chromium_dir):
-            for root, dirs, files in os.walk(chromium_dir, topdown=False):
-                for name in files:
-                    os.remove(os.path.join(root, name))
-                for name in dirs:
-                    os.rmdir(os.path.join(root, name))
-            os.rmdir(chromium_dir)
+            shutil.rmtree(chromium_dir)
 
-    
+
     def _ensure_chromium(self):
         chrome_path = self._get_chromium_sub_path("chrome_binary_path")
         driver_path = self._get_chromium_sub_path("chromedriver_binary_path")
 
         if not os.path.exists(chrome_path) or not os.path.exists(driver_path):
-            print("Chromium not found. Downloading...")
+            print("Chrome for Testing not found. Downloading...")
             self._reset_chromium()
             self._download_chromium()
-        print("Chromium is ready")
-
+        print("Chrome is ready")
 
     # ============================================================
     # Perform authentication
 
     def _confirm(self, message):
         while True:
-            input_value = input(message+" (y/N): ")
+            input_value = input(message + " (y/N): ")
             if input_value.lower() in ["y", "yes"]:
                 return True
             elif input_value.lower() in ["n", "no", ""]:
@@ -247,18 +255,18 @@ class Authenticator:
 
 
     def run(self):
-        print("\nTo authenticate with amazon we need to download a copy of Chromium to your computer")
-        print("You will use this web browser to login to your amazon account")
-        print("The resulting session will then be transferred to the sync-server on your HA box")
-        
+        print("\nTo authenticate with Amazon we need to download Chrome for Testing to your computer")
+        print("You will use this browser to log in to your Amazon account")
+        print("The resulting session will then be transferred to the sync server")
+
         if self._confirm("\nDo you want to continue?") == False:
             return None
         self._ensure_chromium()
 
-        print("\nWe will now open the browser for you to login to Amazon")
-        print("Just login as you normally would, but DO NOT CLOSE THE BROWSER!")
-        print("After you have logged into your account, come back to this window and confirm you are logged in")
-        print("The browser will be closed for you automatically. It needs to remain open to transfer the session")
+        print("\nWe will now open the browser for you to log in to Amazon")
+        print("Just log in as you normally would, but DO NOT CLOSE THE BROWSER!")
+        print("After you have logged in, come back to this window and confirm")
+        print("The browser will be closed automatically once you confirm")
 
         if self._confirm("\nDo you want to continue?") == False:
             return None
